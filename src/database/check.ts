@@ -65,9 +65,10 @@ function friendlyError(err: unknown): string {
   if (m.includes('etimedout') || m.includes('timeout') || m.includes('econnrefused')) {
     return (
       `${msg}\n` +
-      `      → Nothing answered. If this is Neon: check the project isn't deleted\n` +
-      `        and the host has "-pooler". If it's your own machine: is Postgres\n` +
-      `        actually running?`
+      `      → Nothing answered. If this is a hosted database (Neon or Aiven):\n` +
+      `        check the service is RUNNING, and that the host is the direct one —\n` +
+      `        not a pooler you copied while the service was still waking up.\n` +
+      `        If it is your own machine: is Postgres actually running?`
     );
   }
   if (m.includes('ssl') || m.includes('tls') || m.includes('self-signed')) {

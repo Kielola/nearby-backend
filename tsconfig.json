@@ -22,7 +22,24 @@
     "rootDir": "./src",
     "outDir": "./dist",
 
-    "incremental": true,
+    // NOT incremental, deliberately.
+    //
+    // `nest-cli.json` sets `deleteOutDir: true`, so every build wipes `dist/`.
+    // With `incremental: true`, TypeScript also writes `tsconfig.tsbuildinfo`
+    // at the project root — OUTSIDE the directory that gets wiped — and on the
+    // next build it trusts that file, decides the unchanged sources do not need
+    // re-emitting, and emits only some of them.
+    //
+    // Observed here: `dist/app.module.js` and `dist/main.js` were written while
+    // `dist/app.controller.js` and `dist/app.service.js` were not, and
+    // `node dist/main.js` died with:
+    //
+    //   Error: Cannot find module './app.controller'
+    //
+    // Deploying that is a service that crash-loops on a green build. Eight
+    // seconds of saved compile time is not worth it; a full build every time is
+    // the honest trade.
+    "incremental": false,
     "skipLibCheck": true,
     "strictNullChecks": true,
     "noImplicitAny": true,

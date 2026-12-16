@@ -15,11 +15,16 @@ services:
     # Ohio, NOT singapore.
     #
     # Two round trips matter in this app and both are physical distance:
-    #   1. Every request does database work, and the Neon database lives in
-    #      us-east-2 (Ohio). Render's "ohio" region puts the backend in the same
-    #      datacentre as the database, so a query costs a fraction of a
-    #      millisecond instead of a ~200 ms Pacific hop.
+    #   1. Every request does database work. Pick the DATABASE region first,
+    #      then set this to the closest Render region — "ohio" for AWS us-east-2,
+    #      "virginia" for us-east-1, "frankfurt" for eu-central-1. A mismatched
+    #      pair turns a sub-millisecond query into a ~200 ms cross-continent hop
+    #      on every request.
     #   2. Every realtime message crosses this link too.
+    #
+    # This was "ohio" because the database was Neon us-east-2. Migrating to
+    # Aiven means re-checking this line rather than inheriting it: see
+    # MIGRATE_NEON_TO_AIVEN.md.
     #
     # Singapore was a leftover default. There is no user population there.
     region: ohio
@@ -42,7 +47,11 @@ services:
       #
       # Render also injects PORT; the app already reads process.env.PORT.
       - key: DATABASE_URL
-        sync: false          # paste the Neon connection string, unquoted
+        # Paste the Aiven Service URI, UNQUOTED. Quotes pasted into a dashboard
+        # become part of the value, and the service crash-loops with a bare
+        # "TypeError: Invalid URL" — the app detects that and names it, but the
+        # fix is to paste the string as-is.
+        sync: false
       # OPTIONAL. Leave unset and the backend uses an in-memory presence
       # store — fine for a single instance, and it removes a whole service
       # (and signup) from your deployment. Set it to a rediss:// URL before
