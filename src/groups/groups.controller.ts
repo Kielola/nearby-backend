@@ -60,6 +60,19 @@ export class GroupsController {
     return this.groups.listMyGroups(me.id);
   }
 
+  /**
+   * Unread counts for the tab badge.
+   *
+   * Declared BEFORE '@Get(':slug')' on purpose: Nest matches routes in
+   * declaration order, so a ":slug" handler placed first would swallow
+   * "unread" and try to look up a group called "unread".
+   */
+  @Get('unread')
+  async unread(@CurrentUser() firebaseUser: { uid: string }) {
+    const me = await this.me(firebaseUser);
+    return this.groups.unreadSummary(me.id);
+  }
+
   @Get(':slug')
   async bySlug(
     @CurrentUser() firebaseUser: { uid: string },

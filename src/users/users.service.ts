@@ -28,7 +28,30 @@ export class UsersService {
       .from(schema.users)
       .where(eq(schema.users.firebaseUid, firebaseUser.uid));
 
-    if (existing) return existing;
+    if (existing) {
+      // A row created before the person set a name stays wrong for ever,
+      // because this method used to return early and never look again. The
+      // visible symptom is a profile that says "New User" / @new_user even
+      // though the account has a perfectly good name on the sign-in token.
+      //
+      // Only the placeholder is ever replaced: a name the user chose inside
+      // the app is theirs, and a token claim must never overwrite it.
+      const isPlaceholder =
+        !existing.displayName || existing.displayName.trim() === '' ||
+        existing.displayName.trim() === 'New User';
+      const incoming = firebaseUser.name?.trim();
+
+      if (isPlaceholder && incoming && incoming !== 'New User') {
+        const [healed] = await this.db
+          .update(schema.users)
+          .set({ displayName: incoming, updatedAt: new Date() })
+          .where(eq(schema.users.id, existing.id))
+          .returning();
+        return healed ?? existing;
+      }
+
+      return existing;
+    }
 
     // First time we've ever seen this Firebase uid — provision a row.
     //

@@ -78,6 +78,13 @@ export class ChatGateway implements OnGatewayConnection {
       });
 
       client.data.userId = dbUser.id; // our Postgres user id, not the firebase uid
+
+      // The display name travels with the socket so a broadcast message can
+      // name its sender. Without it `sender.displayName` is undefined at emit
+      // time, the payload carries `senderName: null`, and every live group
+      // message renders as "Member" until the room is reloaded from the REST
+      // history — which is exactly the "why does it say Member first" report.
+      client.data.displayName = dbUser.displayName;
     } catch (err: any) {
       // This used to be a bare `catch { client.disconnect(); }` — the same silent
       // failure that was fixed in call.gateway.ts, and it had a second

@@ -69,12 +69,21 @@ export class AiService {
     }
 
     this.client = new GoogleGenAI({ apiKey });
+    this.logger.log(`Gemini ready — model ${this.model}`);
     return this.client;
   }
 
   private get model(): string {
     // Configurable so a model rename never requires a code change.
-    return this.config.get<string>('GEMINI_MODEL') ?? 'gemini-2.0-flash';
+    //
+    // IMPORTANT: the previous default, gemini-2.0-flash, was SHUT DOWN by
+    // Google on 1 June 2026. With a real API key every call would have failed
+    // with a 404 and fallen back to the local replies — the app would look
+    // fine while never using the model at all. Google's release cadence means
+    // a pinned Flash model should be reviewed roughly twice a year; set
+    // GEMINI_MODEL in the host environment to change it without a redeploy of
+    // new code.
+    return this.config.get<string>('GEMINI_MODEL') ?? 'gemini-3.8-flash';
   }
 
   async myAiChat(body: MyAiChatDto): Promise<{ response: string }> {
@@ -194,7 +203,10 @@ Formatting constraints: Return them as a JSON array of strings ONLY. No markdown
 
   private simulatedMyAiReply(prompt?: string, hasImage = false): string {
     if (hasImage) {
-      return "Whoa, that's a sharp snap! 📸✨ I love your custom filters! Let's make some more designs together in Yaba/Lekki. (PS: Add a real Gemini API Key to unlock full AI vision and chat!)";
+      // Never surface a developer TODO to an end user. With no key configured
+      // the app still answers; the operator learns about it from the boot log,
+      // not from a message inside the product.
+      return "Whoa, that's a sharp snap! 📸✨ I love your custom filters! Let's make some more designs together in Yaba/Lekki.";
     }
     const text = (prompt || '').toLowerCase();
     if (text.includes('hello') || text.includes('hi') || text.includes('how far')) {

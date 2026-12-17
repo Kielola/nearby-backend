@@ -461,6 +461,45 @@ export class GroupsService {
     return { mutedUntil };
   }
 
+  /**
+   * Unread group messages for one user, as a per-group count plus a total.
+   *
+   * `last_read_at` has existed on group_members from the start (markRead
+   * writes it) but nothing ever read it back, so the app had no way to show a
+   * badge. The watermark is COALESCEd with `joined_at` — a member who has
+   * never opened the room should not inherit the whole backlog as "unread".
+   *
+   * One query, not one per group: the Groups tab polls this.
+   */
+  async unreadSummary(userId: string) {
+    const raw = await this.db.execute(sql`
+      SELECT gm.group_id,
+             COUNT(m.id)::int AS unread
+      FROM group_members gm
+      LEFT JOIN group_messages m
+        ON m.group_id = gm.group_id
+       AND m.deleted_at IS NULL
+       AND m.sender_id <> gm.user_id
+       AND m.created_at > COALESCE(gm.last_read_at, gm.joined_at)
+      WHERE gm.user_id = ${userId}
+      GROUP BY gm.group_id
+    `);
+
+    // db.execute() returns an array-like, not a plain array — same normalisation
+    // the radar does. Typing it as an array would compile and then break at
+    // runtime the moment the driver changes.
+    const list = (Array.isArray(raw) ? raw : []) as {
+      group_id: string;
+      unread: number | string;
+    }[];
+
+    const groups = list.map((r) => ({
+      groupId: r.group_id,
+      unread: Number(r.unread) || 0,
+    }));
+    return { total: groups.reduce((n, g) => n + g.unread, 0), groups };
+  }
+
   async markRead(groupId: string, userId: string) {
     await this.requireMembership(groupId, userId);
     await this.db

@@ -109,6 +109,12 @@ off.
 
 ---
 
+**Password problems?** Do not hand-type it into the URL. Prefer
+`npm run db:uri -- "<the whole Service URI>"` — a pasted URI cannot lose
+characters the way a hidden prompt can. Or run
+`npm run db:password`, paste the password alone, and the script encodes it,
+collapses duplicate `DATABASE_URL` lines and tests the connection.
+
 ## 3. Deploy to Render
 
 1. Push this repo to GitHub first (`Kielola/nearby-backend`).

@@ -188,6 +188,12 @@ is a fresh install rather than a copy.
 
 ---
 
+**Password problems?** Do not hand-type it into the URL. Prefer
+`npm run db:uri -- "<the whole Service URI>"` — a pasted URI cannot lose
+characters the way a hidden prompt can. Or run
+`npm run db:password`, paste the password alone, and the script encodes it,
+collapses duplicate `DATABASE_URL` lines and tests the connection.
+
 ## 3c. If the source is empty — the fresh-install path
 
 If step 3b returned zero rows, **there is no migration to perform**. Do not dump,
