@@ -55,6 +55,24 @@ run in this window — run it again in the same window you will use for everythi
 below. (A new `cmd` window forgets it; this is the single most common reason a
 command "doesn't exist".)
 
+**`pg_dump` and `pg_restore` must be the SAME major version as the server, or
+newer.** They refuse to go the other way:
+
+```
+pg_dump: error: server version: 18.7; pg_dump version: 17.12
+pg_dump: aborting because of server version mismatch
+```
+
+`psql` connects to anything, which is what makes this confusing: the version
+check passes, `select version()` works, and the dump dies. So check the server
+first (step 4) and match it. If the server is 18.x, install the **PostgreSQL 18**
+client tools and put *that* bin directory on PATH:
+
+```
+set "PATH=%PATH%;C:\Program Files\PostgreSQL\18\bin"
+pg_dump --version
+```
+
 > The same installer includes **pgAdmin**, which can do steps 4 and 5 with
 > right-click → *Backup* / *Restore* in custom format. That works. The commands
 > below are here because they are repeatable and you can see exactly what ran.
@@ -87,8 +105,26 @@ psql "%NEON_URL%" -c "select pg_size_pretty(pg_database_size(current_database())
 
 1. Sign in at **console.aiven.io** (no card required for the free plan).
 2. **Create service** → **PostgreSQL** → plan **Free**.
-3. Note the **Service state**: wait for `RUNNING`.
-4. On the service page → **Overview** → **Connection information** → copy the
+3. **Note the version it gives you — you probably cannot choose it.**
+
+   On the free plan the PostgreSQL major version and the cloud region are picked
+   for you. That used to be a problem: the schema needed **PostGIS**, and Aiven
+   does not publish the PostGIS family for PostgreSQL 18 (which is what the free
+   plan hands out), so migrations died with:
+
+   ```
+   Migration failed: type "geography" does not exist
+   ```
+
+   **That dependency has been removed.** The geography column is gone and the
+   radar computes distance with haversine over `latitude`/`longitude`, so the
+   schema now installs on any Postgres with **no extensions at all** — verified
+   against a Postgres with no extensions available: 18/18 migrations, 39 tables.
+
+   If you are running an older copy of this repository and see that error, update
+   the backend files rather than fighting the database.
+4. Note the **Service state**: wait for `RUNNING`.
+5. On the service page → **Overview** → **Connection information** → copy the
    **Service URI**:
 
 ```
@@ -121,6 +157,86 @@ set "AIVEN_URL=postgres://avnadmin:PASSWORD@pg-xxxxxxx-nearby.aivencloud.com:123
 
 In `cmd`, wrap the value in quotes exactly as above (`set "NAME=value"`), or an
 `&` inside a Neon URL will be read as a command separator.
+
+---
+
+## 3b. Does the Neon database actually contain our tables?
+
+Ask this before dumping, because "connection works" and "there is something to
+copy" are different questions, and an empty source produces a dump that restores
+perfectly and leaves you with an empty app.
+
+```
+psql "%NEON_URL%" -c "select current_database(), current_schema(), current_user;"
+psql "%NEON_URL%" -c "select table_schema, count(*) from information_schema.tables where table_schema not in ('pg_catalog','information_schema') group by 1 order by 1;"
+```
+
+- **A row per schema with real counts** → good, the tables are there. Note which
+  schema they are in; if it is not `public`, the restore destination needs that
+  schema too.
+- **Zero rows** → you are connected to an empty database. Three usual reasons:
+
+| Cause | How to confirm | What to do |
+|---|---|---|
+| Wrong branch (Neon keeps a branch per env) | Neon console → Branches; compare the host with the one in Render's `DATABASE_URL` | Re-copy the connection string from the branch the app really uses |
+| Wrong database on the same branch | `\l` in `psql` | Pick the database name the app's URL ends in |
+| The app was never migrated against it | Tables missing everywhere, database size ~7.5 MB (Neon's own overhead) | Nothing to migrate. Skip the dump and run `npm run db:migrate` against `%AIVEN_URL%` instead — see step 8 |
+
+`pg_database_size` around 7.5 MB with no tables is the signature of a database
+that has never held anything. That is not a problem, it just means the migration
+is a fresh install rather than a copy.
+
+---
+
+## 3c. If the source is empty — the fresh-install path
+
+If step 3b returned zero rows, **there is no migration to perform**. Do not dump,
+do not install a matching `pg_dump`, do not restore. Point the app at Aiven and
+build the schema there:
+
+```
+cd C:\Users\Ezekiel\Downloads\my projects\nearby-backend
+notepad .env
+```
+
+Set one line in `.env` (no quotes):
+
+```
+DATABASE_URL=postgres://avnadmin:PASSWORD@HOST:PORT/defaultdb?sslmode=require
+```
+
+Then, one command per line:
+
+```
+npm install
+npm run db:check
+npm run db:migrate
+```
+
+`db:check` must be all ticks before `db:migrate` is worth running. When the
+migration finishes, expect it to report **18 migrations** and then the schema as
+ready.
+
+Prove it from the outside:
+
+```
+psql "%AIVEN_URL%" -c "select count(*) from information_schema.tables where table_schema = 'public';"
+```
+
+You are looking for roughly 40 — our 39 tables plus Drizzle's own migration
+ledger. Then start the API and check that the write path is real:
+
+```
+npm run start:dev
+curl http://localhost:3000/health/db
+```
+
+**What "empty" means for users:** nothing is lost. Firebase holds the accounts;
+the backend's `findOrCreateByFirebaseUid` creates the Postgres row the first time
+someone signs in against the new database. What does *not* survive is anything
+that only ever lived in the old database — posts, listings, messages, reports. If
+you believed that data existed, it did not, and this is the moment to know that
+rather than discover it after launch.
 
 ---
 
@@ -271,6 +387,10 @@ Run the connection doctor:
 npm run db:check
 ```
 
+It retries once on a timeout, because a free-tier service can take 30–60 seconds
+to wake and a first-attempt timeout is not a misconfiguration. If the second
+attempt also fails, the message says which layer is wrong.
+
 Every line must be a tick. Then:
 
 ```
@@ -320,7 +440,8 @@ Do not delete Neon on migration day. A week of clean operation first.
 | Thing | Why it bites | What to do |
 |---|---|---|
 | PostGIS | A `geography` column is generated from lat/lng | `create extension if not exists postgis;` then re-run the restore if it complained |
-| `pgcrypto` / `gen_random_uuid()` | Every UUID default needs it | `create extension if not exists pgcrypto;` |
+| **`type "geography" does not exist`** | You are on an old copy of the backend: earlier migrations required PostGIS, which Aiven does not ship for PG18 | Update the backend files. The current schema needs no extensions at all |
+| `pgcrypto` / `gen_random_uuid()` | Every UUID default needs it | Built into PG13+; no extension required |
 | Pooled Neon host | `pg_dump` hangs through `-pooler` | Use the direct host; delete `-pooler` from the hostname |
 | Aiven free = 20 connections, no pooler | Two API instances would exhaust it | Stay on one instance; the backend pool is 10 |
 | SSL | Aiven rejects plaintext | Keep `?sslmode=require` in the URL |
@@ -328,6 +449,8 @@ Do not delete Neon on migration day. A week of clean operation first.
 | Region not selectable on the free plan | You inherit Aiven's choice | Read it off the Overview, then set Render's region to match |
 | Free plan powers off when idle | First query after a quiet night fails, then works | Pinger on `/health/db` every 10 minutes |
 | `cmd` and `&` | `set VAR=...&channel_binding=...` splits the line | Always `set "VAR=value"` with quotes |
+| `pg_dump` newer-server refusal | There is no override flag worth using | Install client tools matching the server's major version |
+| Empty source database | Dump restores cleanly and the app has no tables | Check schemas first (step 3b); migrate fresh instead |
 
 ---
 

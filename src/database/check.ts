@@ -14,6 +14,9 @@
 import 'dotenv/config';
 import net from 'net';
 import tls from 'tls';
+import { createHash } from 'crypto';
+import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
+import { resolve } from 'path';
 import postgres from 'postgres';
 import {
   sanitizeDatabaseUrl,
@@ -54,18 +57,45 @@ function friendlyError(err: unknown): string {
     );
   }
   if (m.includes('password authentication failed') || m.includes('authentication failed')) {
-    return `${msg}\n      → Wrong password. Reset the role's password in Neon and re-copy the string.`;
+    return (
+      `${msg}\n` +
+      `      → The server answered, so host and port are right; it rejected the\n` +
+      `        password. Re-copy the password from your provider's console\n` +
+      `        (Aiven: Overview → Connection information → Service URI). Do not\n` +
+      `        retype it. If it contains @ : / ? # or %, it must be percent-encoded\n` +
+      `        inside the URL, and a fresh Aiven password avoids the problem.\n` +
+      `        Note: a password you just reset can take a few seconds to apply.`
+    );
   }
   if (m.includes('does not exist') && m.includes('database')) {
-    return `${msg}\n      → The database name at the end of the URL is wrong (Neon's default is "neondb").`;
+    return (
+      `${msg}\n` +
+      `      → The database name at the end of the URL is wrong. Aiven's default\n` +
+      `        is "defaultdb"; Neon's is "neondb".`
+    );
   }
   if (m.includes('enotfound') || m.includes('getaddrinfo')) {
-    return `${msg}\n      → The hostname is wrong or has a typo. Copy it straight from Neon,\n        don't retype it.`;
+    return (
+      `${msg}\n` +
+      `      → The hostname is wrong or has a typo. Copy it from your provider's\n` +
+      `        console, don't retype it. Aiven hosts end in .aivencloud.com and\n` +
+      `        the port is NOT 5432 — use the port shown next to the host.`
+    );
+  }
+  if (m.includes('connect_timeout') || m.includes('connect timeout')) {
+    return (
+      `${msg}\n` +
+      `      → A TIMEOUT, not a rejection: the address is right, the server just\n` +
+      `        did not finish connecting in time. Free-tier databases power down\n` +
+      `        when idle and can take 30–60 s to wake. Run this check again — if\n` +
+      `        the second run passes, nothing is wrong with your configuration.`
+    );
   }
   if (m.includes('etimedout') || m.includes('timeout') || m.includes('econnrefused')) {
     return (
       `${msg}\n` +
-      `      → Nothing answered. If this is a hosted database (Neon or Aiven):\n` +
+      `      → Nothing answered. If this is a hosted database (Aiven, Neon,\n` +
+      `        Supabase):\n` +
       `        check the service is RUNNING, and that the host is the direct one —\n` +
       `        not a pooler you copied while the service was still waking up.\n` +
       `        If it is your own machine: is Postgres actually running?`
@@ -179,6 +209,74 @@ async function probeTls(host: string, port: number, timeoutMs = 10_000): Promise
 /** Modes where the driver will insist on TLS and fail rather than downgrade. */
 const TLS_ENFORCING_MODES = new Set(['require', 'prefer', 'allow', 'verify-ca', 'verify-full']);
 
+// ───────────────────────────────────────────────────────────────────────────
+// ENV PROVENANCE
+//
+// A rejected password is usually not a wrong password — it is the right
+// password in the wrong place. Three ways that happens, all silent:
+//
+//   1. Notepad "Save as" with the Text Documents filter writes .env.txt. The
+//      app keeps reading the old .env and your edit appears to do nothing.
+//   2. A second DATABASE_URL line pasted below the first. dotenv keeps the
+//      LAST one, so an edit made above another line can look ignored too.
+//   3. A trailing space or a stray quote, invisible in the editor.
+//
+// Reporting these next to the connection error stops the error pointing you at
+// the provider's console when the problem is a file on your own disk.
+// ───────────────────────────────────────────────────────────────────────────
+function diagnoseEnv(): void {
+  const envPath = resolve(process.cwd(), '.env');
+
+  if (!existsSync(envPath)) {
+    add(false, 'Env file', `no .env in ${process.cwd()} — DATABASE_URL came from somewhere else`);
+    return;
+  }
+
+  const text = readFileSync(envPath, 'utf8');
+  const stamp = statSync(envPath).mtime.toISOString().replace('T', ' ').slice(0, 19);
+
+  const lookalikes = readdirSync(process.cwd()).filter(
+    (f) => f.startsWith('.env') && f !== '.env',
+  );
+  add(
+    lookalikes.length === 0,
+    'Env file',
+    lookalikes.length === 0
+      ? `.env loaded, last modified ${stamp}`
+      : `.env loaded (${stamp}), but these are IGNORED: ${lookalikes.join(', ')}` +
+          ' — if you saved your edit into one of them, move it into .env',
+  );
+
+  const urlLines = text.split(/\r?\n/).filter((l) => /^\s*DATABASE_URL\s*=/.test(l));
+  add(
+    urlLines.length <= 1,
+    'DATABASE_URL lines',
+    urlLines.length <= 1
+      ? `${urlLines.length} line`
+      : `${urlLines.length} lines — dotenv keeps only the LAST, the rest are ignored`,
+  );
+
+  const raw = process.env.DATABASE_URL ?? '';
+  try {
+    const u = new URL(raw.trim());
+    const pw = u.password;
+    const fingerprint = createHash('sha256').update(pw).digest('hex').slice(0, 8);
+    const odd = pw.replace(/[A-Za-z0-9]/g, '');
+    add(
+      pw.length > 0,
+      'Password read',
+      `${pw.length} chars, sha256 ${fingerprint}` +
+        (odd ? `, contains ${JSON.stringify(odd)}` : ', alphanumeric only') +
+        ' — compare the length with the password in the console',
+    );
+    if (/[<>"]/.test(raw) || raw !== raw.trim()) {
+      add(false, 'Value hygiene', 'DATABASE_URL has quotes or surrounding whitespace');
+    }
+  } catch {
+    // diagnoseDatabaseUrl already explains a URL that will not parse.
+  }
+}
+
 async function main() {
   const raw = process.env.DATABASE_URL;
 
@@ -194,6 +292,8 @@ async function main() {
   // quotes, and printing "(unparseable URL)" for a value we can in fact use
   // would be misleading.
   console.log('  target :', describe(normaliseDatabaseUrl(raw).value));
+
+  diagnoseEnv();
 
   // ── 0. Is the value even a URL? ────────────────────────────────────────
   // Checked first so a malformed value is reported clearly instead of
@@ -253,7 +353,12 @@ async function main() {
 
   let sql;
   try {
-    sql = postgres(url, { max: 1, connect_timeout: 15 });
+    // 45s, not 15s. A free-tier managed database powers down when idle
+    // (Aiven's free plan does exactly this) and the first connection has to
+    // wait for it to start. 15s refused a service that was simply waking up —
+    // the following `db:migrate` on the same URL succeeded a minute later,
+    // which is the proof that the URL was never the problem.
+    sql = postgres(url, { max: 1, connect_timeout: 45 });
   } catch (err) {
     add(false, 'Driver initialised', friendlyError(err));
     report();
@@ -261,15 +366,42 @@ async function main() {
   }
 
   // ── 2. Connect ─────────────────────────────────────────────────────────
-  try {
-    const [row] = await sql`
-      select version() as version,
-             current_database() as db,
-             current_user as usr
-    `;
-    add(true, 'Connected', `${row.db} as ${row.usr}`);
-    add(true, 'Server version', String(row.version).split(' ').slice(0, 2).join(' '));
-  } catch (err) {
+  //
+  // Twice, not once. The first attempt on an idle free-tier service can time
+  // out while the provider starts the compute up; the second, seconds later,
+  // succeeds against the same URL. Reporting that as a configuration error sent
+  // a real person hunting for a bad connection string that was never bad — the
+  // `db:migrate` they ran immediately afterwards connected fine.
+  let connected = null as null | { version: string; db: string; usr: string };
+  let connectError: unknown = null;
+
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      const [row] = await sql`
+        select version() as version,
+               current_database() as db,
+               current_user as usr
+      `;
+      connected = row as { version: string; db: string; usr: string };
+      connectError = null;
+      break;
+    } catch (err) {
+      connectError = err;
+      if (attempt === 1) {
+        // Give the service a moment to finish waking, then try once more on a
+        // fresh client — a timed-out socket is not reusable.
+        await sql.end({ timeout: 1 });
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        sql = postgres(url, { max: 1, connect_timeout: 45 });
+      }
+    }
+  }
+
+  if (connected) {
+    add(true, 'Connected', `${connected.db} as ${connected.usr}`);
+    add(true, 'Server version', String(connected.version).split(' ').slice(0, 2).join(' '));
+  } else {
+    const err = connectError;
     add(false, 'Connected', friendlyError(err));
     if (probe && probe.supportsSsl === false) {
       add(
@@ -354,20 +486,16 @@ async function main() {
     /* non-fatal: some restricted roles cannot read pg_stat_ssl */
   }
 
-  // ── 4. PostGIS: the #1 cause of "migration failed on line 1" ───────────
-  let hasPostgis = false;
-  try {
-    const [row] = await sql`select postgis_lib_version() as v`;
-    hasPostgis = true;
-    add(true, 'PostGIS extension', `v${row.v}`);
-  } catch {
-    add(
-      false,
-      'PostGIS extension',
-      'NOT ENABLED. Run this in your database, then migrate:\n' +
-        '        CREATE EXTENSION IF NOT EXISTS postgis;',
-    );
-  }
+  // ── 4. Distance maths needs no extension ───────────────────────────────
+  //
+  // This used to check for PostGIS, because the schema had a generated
+  // geography column and the radar used ST_DWithin. Both are gone: Aiven's free
+  // plan pins PostgreSQL 18, Aiven does not publish PostGIS for 18, and the radar
+  // now computes haversine over latitude/longitude instead. So there is nothing
+  // to check here any more — and a doctor that demands an extension the code no
+  // longer uses would send the next person chasing the wrong problem.
+  //
+  // What IS worth confirming is that the columns the maths reads are present.
 
   // ── 5. Did the migrations land? ────────────────────────────────────────
   try {
@@ -399,7 +527,7 @@ async function main() {
         `${names.length} tables, all expected ones present` +
           (extra.length
             ? `\n        — ${extra.length} table(s) the migrations did NOT create: ${extra.join(', ')}\n` +
-              `          (playing_with_neon is Neon's own demo table from their\n` +
+              `          (playing_with_neon is Neon's demo table from their onboarding\n` +
               `          onboarding snippet — safe to DROP. Others are usually a Neon\n` +
               `          feature you enabled, or leftovers from an earlier attempt.)`
             : ''),
@@ -410,25 +538,26 @@ async function main() {
       add(false, 'Schema', `missing: ${missing.join(', ')} — re-run: npm run db:migrate`);
     }
 
-    if (hasPostgis && names.includes('users')) {
-      const [col] = await sql<{ udt_name: string }[]>`
-        select udt_name from information_schema.columns
-        where table_name = 'users' and column_name = 'location'
+    if (names.includes('users')) {
+      const cols = await sql<{ column_name: string }[]>`
+        select column_name from information_schema.columns
+        where table_name = 'users' and column_name in ('latitude', 'longitude')
       `;
+      const have = cols.map((c) => c.column_name).sort();
       add(
-        col?.udt_name === 'geography',
-        'Radar column',
-        col ? `users.location : ${col.udt_name}` : 'users.location absent',
+        have.length === 2,
+        'Radar columns',
+        have.length === 2 ? 'users.latitude + users.longitude' : `only ${have.join(', ') || 'none'} — re-run migrations`,
       );
 
-      const idx = await sql`
+      const idx = await sql<{ indexname: string }[]>`
         select indexname from pg_indexes
-        where schemaname = 'public' and indexdef ilike '%gist%'
+        where schemaname = 'public' and tablename = 'users' and indexname = 'users_coords_idx'
       `;
       add(
         idx.length > 0,
-        'Radar index (GiST)',
-        idx.length ? String(idx[0].indexname) : 'MISSING — radar will be slow',
+        'Radar index',
+        idx.length ? 'users_coords_idx' : 'MISSING — the radar still works, just slower',
       );
     }
 

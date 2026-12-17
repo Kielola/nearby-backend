@@ -15,12 +15,14 @@ export const radarVisibilityEnum = pgEnum('radar_visibility_mode', [
   'hidden',
 ]);
 
-// This is a normal, type-safe Drizzle table. Note there's no "location"
-// column defined here — Postgres/PostGIS geography types aren't
-// something Drizzle's schema DSL models natively, so we handle that
-// part with a hand-written SQL migration (see migrations/0001_..).
-// Everything else — the columns Drizzle DOES understand — stays fully
-// type-safe end to end.
+// A normal, type-safe Drizzle table. Every column the app uses is here, so the
+// schema is described in exactly one place.
+//
+// There used to be a hand-written geography column on this table (and therefore a
+// hand-written migration that Drizzle could not express). It is gone: Aiven's free
+// plan pins PostgreSQL 18, Aiven does not publish PostGIS for 18, and the distance
+// maths moved into radar.service.ts as haversine over latitude/longitude. That also
+// removed the only column in this table that lived outside this file.
 export const users = pgTable('users', {
   id: uuid('id').primaryKey().defaultRandom(),
 
@@ -54,9 +56,9 @@ export const users = pgTable('users', {
   // Free-text status ("Jollof hunting in Yaba").
   customStatus: text('custom_status'),
 
-  // Plain lat/lng columns. The PostGIS "location" geography column
-  // (added via raw SQL) is generated FROM these automatically by
-  // Postgres itself, so we never have to keep two values in sync by hand.
+  // Plain lat/lng columns — the only place a position is stored. Distance is
+  // computed from these in radar.service.ts (haversine), with a bounding-box
+  // prefilter backed by users_coords_idx.
   latitude: doublePrecision('latitude'),
   longitude: doublePrecision('longitude'),
 

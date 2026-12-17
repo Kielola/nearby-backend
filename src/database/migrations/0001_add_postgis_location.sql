@@ -1,20 +1,25 @@
--- Drizzle can't express PostGIS types, so this migration is hand-written
--- rather than generated. This is the normal, accepted pattern when using
--- Drizzle (or most JS ORMs) alongside PostGIS.
-
--- A GENERATED column: Postgres computes "location" automatically from
--- latitude/longitude on every insert/update. We never write to it
--- directly, and it can never drift out of sync with lat/lng.
-ALTER TABLE "users"
-  ADD COLUMN "location" geography(Point, 4326)
-  GENERATED ALWAYS AS (
-    CASE
-      WHEN "latitude" IS NOT NULL AND "longitude" IS NOT NULL
-      THEN ST_SetSRID(ST_MakePoint("longitude", "latitude"), 4326)::geography
-      ELSE NULL
-    END
-  ) STORED;--> statement-breakpoint
-
--- A GIST index is what makes "find everyone within 2km" fast instead of
--- a full table scan computing distance for every row.
-CREATE INDEX IF NOT EXISTS "users_location_gist_idx" ON "users" USING GIST ("location");
+-- THIS MIGRATION USED TO ADD POSTGIS. IT NOW ADDS AN INDEX INSTEAD.
+--
+-- What it did: users.location, a GENERATED geography(Point, 4326) column, plus a
+-- GiST index, so the radar could use ST_DWithin / ST_Distance.
+--
+-- Why that is gone
+-- ----------------
+-- Aiven's free plan pins the PostgreSQL major version (you cannot choose it while
+-- creating the service), and the version it pinned is 18. Aiven does not publish
+-- the PostGIS family for PostgreSQL 18, so CREATE EXTENSION postgis fails and this
+-- migration died with "type geography does not exist" on the first database it
+-- ever ran against. Paying for a different version is not an option for this
+-- project, so the dependency was removed rather than worked around.
+--
+-- What replaces it
+-- ----------------
+-- The distance maths now lives in radar.service.ts as the standard haversine
+-- formula over the latitude/longitude columns that already existed. That works on
+-- any Postgres, needs no extension on any provider, and removes a hard dependency
+-- on one vendor's extension list.
+--
+-- This index is what keeps that honest: a coordinate index lets Postgres narrow
+-- the candidate rows before computing anything, which is the job the GiST index
+-- used to do.
+CREATE INDEX IF NOT EXISTS "users_coords_idx" ON "users" ("latitude", "longitude");--> statement-breakpoint

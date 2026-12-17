@@ -9,6 +9,8 @@
     "start:dev": "nest start --watch",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/database/migrate.ts",
+    "db:password": "tsx src/database/set-password.ts",
+    "db:uri": "tsx src/database/use-uri.ts",
     "db:studio": "drizzle-kit studio",
     "test:e2e": "jest --config ./test/jest-e2e.json --runInBand --forceExit --detectOpenHandles",
     "db:migrate:prod": "node dist/database/migrate.js",

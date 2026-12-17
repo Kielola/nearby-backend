@@ -213,6 +213,9 @@ Then in the app: sign in, open Groups (read), send a message (write), open Marke
 | `getaddrinfo ENOTFOUND` | Wrong host, or the Aiven service is powered off | Start the service in the Aiven console, re-copy the URI |
 | `ECONNREFUSED` in `db:check` | Nothing is listening: local Postgres not running, or a pooler host that is asleep | Use the direct host; check the service state |
 | `password authentication failed` | The password in the URL was rotated | Reset the user password in the Aiven console and re-copy |
+| `Migration failed: type "geography" does not exist` | Old copy of the backend — the schema used to require PostGIS, which Aiven does not ship for PostgreSQL 18 | Update the backend files. Distance is computed in SQL now; the schema installs on any Postgres with no extensions |
+| `db:check` says CONNECT_TIMEOUT but `db:migrate` connects | A free-tier service was waking up during the first probe | The doctor now retries once; if it still fails, the service is genuinely down |
+| `write CONNECT_TIMEOUT undefined:undefined` | Timer expired before the server answered — not a bad URL | Run the check again after 30 s |
 | Login works, every other call 401s | Frontend and backend are pointing at different Firebase projects | `VITE_FIREBASE_PROJECT_ID` must equal `FIREBASE_PROJECT_ID` |
 | Browser: "blocked by CORS policy" | `FRONTEND_URL` does not match the origin exactly, including `www` and `https` | Fix the value; `http://localhost:5173` and `https://…` are different origins |
 | `413 Payload Too Large` | Body over 12 MB (a base64 avatar) | Compress client-side; real uploads go to Cloudinary, not through the API |

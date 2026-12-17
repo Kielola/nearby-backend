@@ -84,6 +84,7 @@ async function main() {
     console.log(`\nMigrations folder : ${folder}`);
     console.log(`Migration files   : ${journal.entries.length}`);
 
+
     /**
      * What the database says it has already applied.
      *

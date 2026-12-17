@@ -47,16 +47,23 @@ export class RadarService {
   // - proximity radius is a DISCOVERY filter only — friends/existing chats
   //   are never dropped just for being outside the radius
   //
-  // PERFORMANCE: the radius test must be ST_DWithin, not ST_Distance <= x.
-  // `ST_Distance(...) <= radius` is not something Postgres can satisfy from
-  // the GiST index, so it forces a sequential scan over every row in users
-  // and computes the distance for each one. ST_DWithin is the index-aware
-  // "within a distance" predicate and uses users_location_gist_idx.
+  // HOW DISTANCE IS COMPUTED
+  // ------------------------
+  // Haversine over the plain latitude/longitude columns. This used to be PostGIS
+  // (ST_DWithin + a GiST index on a generated geography column), which was faster
+  // and index-aware — but Aiven's free plan pins PostgreSQL 18, Aiven does not
+  // publish PostGIS for 18, and $0/month is a hard constraint. So the maths moved
+  // into SQL where it works on any Postgres with no extension at all.
   //
-  // Friends / existing chats are gathered separately by primary-key joins
-  // instead of being OR-ed into the same WHERE clause — because
-  // `ST_DWithin(...) OR EXISTS(...)` is *also* not index-usable, and would
-  // reintroduce the sequential scan we are fixing here.
+  // The performance trick that replaces the GiST index is a BOUNDING BOX: a cheap
+  // range test on latitude and longitude (both covered by users_coords_idx) throws
+  // away every row that cannot possibly be in range before the trigonometry runs.
+  // One degree of latitude is ~111,320 m everywhere; one degree of longitude is
+  // that times cos(latitude). The GREATEST() guard keeps the divisor sane near the
+  // poles, where cos() approaches zero and the box would otherwise be infinite.
+  //
+  // Friends / existing chats are still gathered by primary-key joins rather than
+  // OR-ed into the same WHERE clause, so the bounding box stays usable.
   async findNearby(userId: string, radiusMeters: number) {
     const clampedRadius = Math.min(
       Math.max(Number.isFinite(radiusMeters) ? radiusMeters : 0, 1),
@@ -65,16 +72,32 @@ export class RadarService {
 
     const rows = await this.db.execute(sql`
       WITH me AS (
-        SELECT location FROM users WHERE id = ${userId}
+        SELECT latitude AS lat, longitude AS lng FROM users WHERE id = ${userId}
       ),
-      -- Index-assisted: only rows physically within the radius.
+      -- Bounding box first (indexable), haversine second (exact, but only on the
+      -- handful of rows the box let through).
       nearby AS (
-        SELECT u.id, ST_Distance(u.location, me.location) AS distance_m
+        SELECT u.id,
+               6371000 * 2 * asin(sqrt(
+                 power(sin(radians(u.latitude - me.lat) / 2), 2) +
+                 cos(radians(me.lat)) * cos(radians(u.latitude)) *
+                 power(sin(radians(u.longitude - me.lng) / 2), 2)
+               )) AS distance_m
         FROM users u, me
         WHERE u.id <> ${userId}
-          AND u.location IS NOT NULL
-          AND me.location IS NOT NULL
-          AND ST_DWithin(u.location, me.location, ${clampedRadius})
+          AND u.latitude IS NOT NULL
+          AND u.longitude IS NOT NULL
+          AND me.lat IS NOT NULL
+          AND me.lng IS NOT NULL
+          AND u.latitude  BETWEEN me.lat - (${clampedRadius} / 111320.0)
+                              AND me.lat + (${clampedRadius} / 111320.0)
+          AND u.longitude BETWEEN me.lng - (${clampedRadius} / (111320.0 * GREATEST(cos(radians(me.lat)), 0.01)))
+                              AND me.lng + (${clampedRadius} / (111320.0 * GREATEST(cos(radians(me.lat)), 0.01)))
+          AND 6371000 * 2 * asin(sqrt(
+                 power(sin(radians(u.latitude - me.lat) / 2), 2) +
+                 cos(radians(me.lat)) * cos(radians(u.latitude)) *
+                 power(sin(radians(u.longitude - me.lng) / 2), 2)
+              )) <= ${clampedRadius}
       ),
       -- Every accepted friend, in either direction.
       accepted_friends AS (
@@ -115,9 +138,15 @@ export class RadarService {
           u.is_visible_on_radar,
           u.radar_visibility_mode,
           u.banned,
+          -- Friends outside the radius still get a real distance rather than
+          -- NULL: the app shows it, and "0 km away" would be a lie.
           COALESCE(
             n.distance_m,
-            ST_Distance(u.location, me.location)
+            6371000 * 2 * asin(sqrt(
+              power(sin(radians(u.latitude - me.lat) / 2), 2) +
+              cos(radians(me.lat)) * cos(radians(u.latitude)) *
+              power(sin(radians(u.longitude - me.lng) / 2), 2)
+            ))
           ) AS distance_m,
           (f.id IS NOT NULL) AS is_friend,
           (p.id IS NOT NULL) AS has_existing_chat
